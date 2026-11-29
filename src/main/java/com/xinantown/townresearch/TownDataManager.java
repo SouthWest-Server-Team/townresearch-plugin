@@ -32,8 +32,8 @@ public class TownDataManager {
         this(new YamlTownDataStore(dataFolder, logger));
     }
 
-    /** 注入口：直接指定持久化实现（测试注入 InMemory，生产由上面的构造器装配 YAML 实现）。 */
-    public TownDataManager(TownDataStore store) {
+    /** 注入口：直接指定持久化实现（测试注入 InMemory，生产由上面的构造器装配 YAML 实现）。包内可见，不对外暴露装配缝隙。 */
+    TownDataManager(TownDataStore store) {
         this.store = store;
     }
 

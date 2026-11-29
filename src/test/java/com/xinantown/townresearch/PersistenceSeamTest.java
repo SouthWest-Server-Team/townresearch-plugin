@@ -1,8 +1,10 @@
-package com.xinantown.townresearch.persistence;
+package com.xinantown.townresearch;
 
-import com.xinantown.townresearch.TownDataManager;
 import com.xinantown.townresearch.model.ResearchLab;
 import com.xinantown.townresearch.model.TownResearch;
+import com.xinantown.townresearch.persistence.TownDataStore;
+import com.xinantown.townresearch.persistence.TownStorageException;
+import com.xinantown.townresearch.persistence.YamlTownDataStore;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,6 +13,7 @@ import java.io.File;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -23,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 持久化接缝测试：证明 Manager 的公开行为与每城一档的落盘格式在抽取 Store 之后完全不变。
+ * <p>与 {@link TownDataManager} 同包，以便使用包内可见的注入口（该注入口不对插件外暴露）。</p>
  */
 class PersistenceSeamTest {
 
@@ -58,6 +62,14 @@ class PersistenceSeamTest {
 
     @Test
     void injectedStoreKeepsManagerBehaviourAndWritesNoFile() throws Exception {
+        Path dataDir = tempDir.resolve("data");
+
+        // 对照组：同样是 save/load 调用，走 YAML 实现时确实会在 data/ 下生成文件 —— 证明下面的
+        // 文件计数不是「目录本来就不存在」的恒真断言。
+        new TownDataManager(dataDir.toFile(), Logger.getLogger("test"))
+                .save("Control", new TownResearch("Control", 5));
+        assertEquals(1, countYml(dataDir), "对照组：YAML 实现应落盘 1 个文件");
+
         InMemoryTownDataStore store = new InMemoryTownDataStore();
         TownDataManager mgr = new TownDataManager(store);
         TownResearch tr = new TownResearch("Town", 5);
@@ -71,8 +83,12 @@ class PersistenceSeamTest {
         assertEquals(1, mgr.loadAll(5).size());
         assertNull(mgr.load("Ghost", 5));
 
-        try (var files = Files.list(tempDir)) {
-            assertEquals(0, files.count(), "注入 InMemory 实现后不应落盘");
+        assertEquals(1, countYml(dataDir), "注入 InMemory 实现后不应新增落盘文件");
+    }
+
+    private static long countYml(Path dir) throws Exception {
+        try (var files = Files.list(dir)) {
+            return files.filter(p -> p.getFileName().toString().endsWith(".yml")).count();
         }
     }
 
@@ -122,13 +138,30 @@ class PersistenceSeamTest {
     void managerTranslatesStoreFailureToItsOwnStorageException() throws Exception {
         Path dir = tempDir.resolve("data");
         Files.createDirectories(dir);
-        Files.writeString(dir.resolve("town.yml"), "town_name: Town\nstorage_version: 99\n");
+        // 先写一份合法档并读进缓存，随后由「外部」把它替换成未来版本。
+        Files.writeString(dir.resolve("town.yml"), "town_name: Town\nstorage_version: 1\ncompleted:\n- sf:cached\n");
         TownDataManager mgr = new TownDataManager(dir.toFile(), Logger.getLogger("test"));
+        assertTrue(mgr.load("Town", 5).isCompleted("sf:cached"), "前置：记录已进缓存");
+
+        String replaced = "town_name: Town\nstorage_version: 99\n";
+        Files.writeString(dir.resolve("town.yml"), replaced);
 
         var failure = assertThrows(TownDataManager.StorageException.class,
                 () -> mgr.save("Town", new TownResearch("Town", 5)));
 
+        // 1) 面向玩家的文案仍是本类自己的常量
         assertTrue(failure.playerMessage().contains("本次操作未确认完成"));
+        // 2) 原文件未被覆盖：写前回读守卫拦下了这次 save
+        assertEquals(replaced, Files.readString(dir.resolve("town.yml")), "版本不支持时不得覆盖原文件");
+        // 3) cause 链：Manager 的 StorageException → Store 的 TownStorageException → 版本校验的 IllegalStateException
+        assertInstanceOf(TownStorageException.class, failure.getCause(), "必须保留 Store 层异常");
+        assertTrue(failure.getCause().getMessage().contains("Research file refused: town.yml"),
+                "Store 层消息应带文件名，实际: " + failure.getCause().getMessage());
+        assertInstanceOf(IllegalStateException.class, failure.getCause().getCause(),
+                "不得吃掉版本校验的根因");
+        // 4) 失败后缓存已清：删掉坏档后必须重新读盘（返回 null），而不是返回过期缓存
+        Files.delete(dir.resolve("town.yml"));
+        assertNull(mgr.load("Town", 5), "保存失败后缓存未清除，会返回过期数据");
     }
 
     @Test
@@ -142,9 +175,20 @@ class PersistenceSeamTest {
         }
     }
 
+    /** 递归到叶子：泛型实参若是裸 {@code Class}（如 {@code List<File>}）也必须检查。 */
     private static void assertCleanGeneric(Type type, String where) {
+        if (type instanceof Class<?> c) {
+            assertClean(c, where);
+            return;
+        }
         if (type instanceof ParameterizedType pt) {
+            assertCleanGeneric(pt.getRawType(), where);
             for (Type arg : pt.getActualTypeArguments()) assertCleanGeneric(arg, where);
+            return;
+        }
+        if (type instanceof WildcardType wt) {
+            for (Type bound : wt.getUpperBounds()) assertCleanGeneric(bound, where);
+            for (Type bound : wt.getLowerBounds()) assertCleanGeneric(bound, where);
         }
     }
 
