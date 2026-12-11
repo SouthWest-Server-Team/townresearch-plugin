@@ -341,7 +341,10 @@ public class ResearchCommand implements CommandExecutor {
             return true;
         }
 
-        town.getAccount().withdraw(cost, "研究加速 Lv." + nextLevel);
+        if (!town.getAccount().withdraw(cost, "研究加速 Lv." + nextLevel)) {
+            player.sendMessage("§c城邦银行未确认扣款，研究加速未升级。请核对流水，勿重复付费。");
+            return true;
+        }
         tr.setPaidSpeedLevel(nextLevel);
         plugin.getDataManager().save(town.getName(), tr);
 

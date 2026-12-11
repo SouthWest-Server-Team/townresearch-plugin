@@ -1,14 +1,19 @@
 package com.xinantown.townresearch;
 
+import com.palmergames.bukkit.towny.Towny;
 import com.palmergames.bukkit.towny.TownyAPI;
 import com.palmergames.bukkit.towny.TownySettings;
+import com.palmergames.bukkit.towny.object.Resident;
 import com.palmergames.bukkit.towny.object.Town;
+import com.palmergames.bukkit.towny.object.economy.BankAccount;
 import com.xinantown.townresearch.model.ResearchLab;
 import com.xinantown.townresearch.model.TownResearch;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,9 +31,14 @@ class ResearchStorageFeedbackTest {
 
     @BeforeAll
     static void initializeTownTypeWithoutARealServer() throws Exception {
-        try (var settings = mockStatic(TownySettings.class)) {
+        try (var settings = mockStatic(TownySettings.class); var towny = mockStatic(Towny.class)) {
+            // Account looks up optional CraftBukkit constructors and logs when no server is present.
+            var plugin = mock(Towny.class);
+            when(plugin.getLogger()).thenReturn(mock(Logger.class));
+            towny.when(Towny::getPlugin).thenReturn(plugin);
             settings.when(TownySettings::getTownAccountPrefix).thenReturn("town-");
             Class.forName(Town.class.getName());
+            Class.forName(BankAccount.class.getName());
         }
     }
 
@@ -84,6 +94,70 @@ class ResearchStorageFeedbackTest {
         verifyNoInteractions(slimefun);
         assertTrue(research.getActiveProjects().isEmpty());
         assertEquals(future, Files.readString(directory.resolve("town.yml")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"start,false", "start,true", "buyspeed,false", "buyspeed,true"})
+    void localResearchFollowsBankReceipt(String action, boolean confirmed) throws Exception {
+        var manager = new TownDataManager(directory.toFile(), Logger.getLogger("test"));
+        var lab = new ResearchLab("world", 1, 2);
+        var initial = new TownResearch("Town", 5);
+        initial.addLab(lab);
+        manager.save("Town", initial);
+        var file = directory.resolve("town.yml");
+        byte[] before = Files.readAllBytes(file);
+
+        var player = mock(Player.class);
+        var mayor = mock(Resident.class);
+        var id = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(id);
+        when(mayor.getUUID()).thenReturn(id);
+        var town = mock(Town.class);
+        when(town.getName()).thenReturn("Town");
+        when(town.hasMayor()).thenReturn(true);
+        when(town.getMayor()).thenReturn(mayor);
+        var bank = mock(BankAccount.class);
+        when(town.getAccount()).thenReturn(bank);
+        when(bank.getHoldingBalance()).thenReturn(1000.0);
+        boolean start = action.equals("start");
+        double cost = start ? 100.0 : 200.0;
+        String reason = start ? "研究项目: sf:test" : "研究加速 Lv.1";
+        when(bank.withdraw(cost, reason)).thenReturn(confirmed);
+
+        var settings = mock(ResearchSettings.class);
+        when(settings.getMaxLabs()).thenReturn(5);
+        when(settings.getBaseCost()).thenReturn(100.0);
+        when(settings.getBaseMinutes()).thenReturn(60L);
+        when(settings.getPaidSpeedMaxLevel()).thenReturn(2);
+        when(settings.getPaidSpeedLevelCost(1)).thenReturn(200.0);
+        var plugin = mock(TownResearchPlugin.class);
+        when(plugin.getDataManager()).thenReturn(manager);
+        var sf = mock(SlimefunBridge.class);
+        when(sf.exists("sf:test")).thenReturn(true);
+        var command = new ResearchCommand(plugin, new ResearchGuiListener(manager, 5), sf, settings);
+        var api = mock(TownyAPI.class);
+        when(api.getTown(player)).thenReturn(town);
+        try (var towny = mockStatic(TownyAPI.class)) {
+            towny.when(TownyAPI::getInstance).thenReturn(api);
+            assertTrue(command.onCommand(player, null, "research",
+                    start ? new String[]{"start", "sf:test"} : new String[]{"buyspeed"}));
+        }
+
+        verify(bank).getHoldingBalance();
+        verify(bank).withdraw(cost, reason);
+        verifyNoMoreInteractions(bank);
+        if (confirmed) {
+            verify(player).sendMessage(contains(start ? "已启动" : "已升级"));
+        } else {
+            verify(player).sendMessage(contains("未确认扣款"));
+            verify(player, never()).sendMessage(startsWith("§a"));
+            assertArrayEquals(before, Files.readAllBytes(file));
+        }
+        var reopened = new TownDataManager(directory.toFile(), Logger.getLogger("test"));
+        for (var state : List.of(manager.load("Town", 5), reopened.load("Town", 5))) {
+            assertEquals(confirmed && start, state.isResearching("sf:test"));
+            assertEquals(confirmed && !start ? 1 : 0, state.getPaidSpeedLevel());
+        }
     }
 
     @Test

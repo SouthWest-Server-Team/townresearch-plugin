@@ -50,7 +50,9 @@ public class ResearchService {
             return "§c城邦银行余额不足！需要 $" + String.format("%.0f", cost);
         }
 
-        town.getAccount().withdraw(cost, "研究项目: " + sfKey);
+        if (!town.getAccount().withdraw(cost, "研究项目: " + sfKey)) {
+            return "§c城邦银行未确认扣款，研究未启动。请核对流水，勿重复付费。";
+        }
         tr.startProject(freeLab, sfKey, settings.getBaseMinutes());
         dataManager.save(town.getName(), tr);
 
