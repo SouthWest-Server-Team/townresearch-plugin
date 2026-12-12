@@ -296,6 +296,10 @@ public class ResearchCommand implements CommandExecutor {
             player.sendMessage("§c此研究所没有暂停中的项目。");
             return true;
         }
+        if (!tr.getLabs().contains(lab)) {
+            player.sendMessage("§c此地块未标记为本城研究所，暂停项目已保留。符合条件时在此用 /town research set 重新标记即可恢复。");
+            return true;
+        }
 
         if (tr.getActiveProjects().containsKey(lab)) {
             player.sendMessage("§c此研究所已有进行中的项目，暂不能恢复；两个项目均保留。请等待进行中的项目完成，异常时联系管理员核对。");

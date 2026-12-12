@@ -5,6 +5,7 @@ import com.palmergames.bukkit.towny.TownyAPI;
 import com.palmergames.bukkit.towny.TownySettings;
 import com.palmergames.bukkit.towny.object.Resident;
 import com.palmergames.bukkit.towny.object.Town;
+import com.palmergames.bukkit.towny.object.TownBlock;
 import com.palmergames.bukkit.towny.object.economy.BankAccount;
 import com.xinantown.townresearch.model.ResearchLab;
 import com.xinantown.townresearch.model.TownResearch;
@@ -158,6 +159,67 @@ class ResearchStorageFeedbackTest {
             assertEquals(confirmed && start, state.isResearching("sf:test"));
             assertEquals(confirmed && !start ? 1 : 0, state.getPaidSpeedLevel());
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"unset", "pause"})
+    void resumeAfterReloadRespectsLabRegistration(String action) throws Exception {
+        var lab = new ResearchLab("world", 1, 2);
+        var initial = new TownResearch("Town", 5);
+        initial.addLab(lab);
+        initial.startProject(lab, "sf:test", 60);
+        var manager = new TownDataManager(directory.toFile(), Logger.getLogger("test"));
+        manager.save("Town", initial);
+
+        var player = mock(Player.class);
+        var mayor = mock(Resident.class);
+        var id = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(id);
+        when(mayor.getUUID()).thenReturn(id);
+        var town = mock(Town.class);
+        when(town.hasMayor()).thenReturn(true);
+        when(town.getMayor()).thenReturn(mayor);
+        when(town.getName()).thenReturn("Town");
+        var block = mock(TownBlock.class, RETURNS_DEEP_STUBS);
+        when(block.hasTown()).thenReturn(true);
+        when(block.getTownOrNull()).thenReturn(town);
+        when(block.getWorld().getName()).thenReturn(lab.worldName());
+        when(block.getX()).thenReturn(lab.townBlockX());
+        when(block.getZ()).thenReturn(lab.townBlockZ());
+        var api = mock(TownyAPI.class);
+        when(api.getTown(player)).thenReturn(town);
+        when(api.getTownBlock(player.getLocation())).thenReturn(block);
+        var plugin = mock(TownResearchPlugin.class);
+        when(plugin.getDataManager()).thenReturn(manager);
+        var settings = mock(ResearchSettings.class);
+        when(settings.getMaxLabs()).thenReturn(5);
+        var command = new ResearchCommand(plugin, new ResearchGuiListener(manager, 5),
+                mock(SlimefunBridge.class), settings);
+
+        try (var towny = mockStatic(TownyAPI.class)) {
+            towny.when(TownyAPI::getInstance).thenReturn(api);
+            assertTrue(command.onCommand(player, null, "research", new String[]{action}));
+            var file = directory.resolve("town.yml");
+            byte[] before = Files.readAllBytes(file);
+            var reopened = new TownDataManager(directory.toFile(), Logger.getLogger("test"));
+            when(plugin.getDataManager()).thenReturn(reopened);
+            clearInvocations(player);
+            assertTrue(command.onCommand(player, null, "research", new String[]{"resume"}));
+
+            if (action.equals("unset")) {
+                verify(player).sendMessage(contains("/town research set"));
+                verify(player, never()).sendMessage(startsWith("§a"));
+                assertArrayEquals(before, Files.readAllBytes(file));
+                assertTrue(reopened.load("Town", 5).isPaused(lab));
+                assertTrue(command.onCommand(player, null, "research", new String[]{"set"}));
+            } else {
+                verify(player).sendMessage(contains("已恢复"));
+            }
+        }
+        verify(town, never()).getAccount();
+        var saved = new TownDataManager(directory.toFile(), Logger.getLogger("test")).load("Town", 5);
+        assertFalse(saved.isPaused(lab));
+        assertEquals("sf:test", saved.getActiveProjects().get(lab).sfKey());
     }
 
     @Test
