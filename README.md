@@ -86,7 +86,9 @@ TownResearchPlugin
 mvn clean package
 ```
 
-> `leaf-api` 1.21.11 由本机工作区 `XiNanTown/libraries/` 提供，`pom.xml` 用相对路径 `${project.basedir}/../XiNanTown/libraries/` 引用，克隆到任意路径都无需改动。
+> 服务端 API 走公网 `repo.papermc.io`（`io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT`，`provided`），克隆到任意路径都无需改动。
+>
+> ⚠ 唯一还需要本地 `install` 的是 `com.xinantown:xinantown-display:0.1.0-SNAPSHOT`：它没发布到任何公共仓库，新机器首次构建前要先在 `xinantown-display` 仓执行 `mvn clean install`，否则 `clean package` 会在解析该依赖时失败。
 
 ## 测试与构建（真实运行）
 
