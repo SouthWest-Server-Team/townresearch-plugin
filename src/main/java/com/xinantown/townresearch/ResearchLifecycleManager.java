@@ -55,7 +55,12 @@ public class ResearchLifecycleManager implements Listener {
             TownResearch tr = entry.getValue();
             List<String> completed = tr.checkCompletions(now, settings);
             if (!completed.isEmpty()) {
-                dataManager.save(entry.getKey(), tr);
+                try {
+                    dataManager.save(entry.getKey(), tr);
+                } catch (TownDataManager.StorageException refused) {
+                    // Storage already logged the failure. Do not grant an unconfirmed completion.
+                    continue;
+                }
 
                 Town town = TownyAPI.getInstance().getTown(entry.getKey());
                 if (town != null) {
